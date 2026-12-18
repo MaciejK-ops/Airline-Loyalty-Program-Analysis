@@ -1,0 +1,124 @@
+-- COMPREHENSIVE ETL AND DATA VALIDATION SCRIPT: AIRLINE LOYALTY
+USE airline_loyalty;
+
+-- STAGE 1: INITIAL ANALYSIS (Checking data scale)
+SELECT 'customer_loyalty_history' AS table_name, COUNT(*) AS row_count FROM customer_loyalty_history
+UNION ALL
+SELECT 'customer_flight_activity', COUNT(*) FROM customer_flight_activity
+UNION ALL
+SELECT 'calendar', COUNT(*) FROM calendar;
+
+-- STAGE 2: INITIAL VALIDATION (Detecting anomalies and negative values)
+-- Check for negative salaries in customer history
+SELECT COUNT(*) AS negative_salary_count 
+FROM customer_loyalty_history 
+WHERE salary < 0;
+
+-- Check for negative distance in flight activity
+SELECT COUNT(*) AS negative_distance_count 
+FROM customer_flight_activity 
+WHERE Distance < 0;
+
+-- Check for negative number of flights
+SELECT COUNT(*) AS negative_flights_count 
+FROM customer_flight_activity 
+WHERE Total_Flights < 0;
+
+-- Check for negative accumulated points
+SELECT COUNT(*) AS negative_points_count 
+FROM customer_flight_activity 
+WHERE Points_Accumulated < 0;
+
+-- STAGE 3: DATA CLEANING IN `customer_loyalty_history` (Empty strings and NULLs)
+SET SQL_SAFE_UPDATES = 0;
+
+-- Replace empty strings ('') with NULL in the Salary column
+UPDATE customer_loyalty_history 
+SET Salary = NULL 
+WHERE Salary = '';
+
+-- Safeguard against negative salaries (replace with NULL)
+UPDATE customer_loyalty_history 
+SET Salary = NULL 
+WHERE Salary < 0;
+
+-- Replace empty strings with NULL in cancellation columns
+UPDATE customer_loyalty_history 
+SET Cancellation_Year = NULL, Cancellation_Month = NULL 
+WHERE Cancellation_Year = '' AND Cancellation_Month = '';
+
+SET SQL_SAFE_UPDATES = 1;
+
+-- STAGE 4: DATE TRANSFORMATION (Generating `Cancellation_Date`)
+SET SQL_SAFE_UPDATES = 0;
+
+-- Generate full date from year and month using LPAD for 2-digit format
+UPDATE customer_loyalty_history
+SET Cancellation_Date = STR_TO_DATE(CONCAT(Cancellation_Year, '-', LPAD(Cancellation_Month, 2, '0'), '-01'), '%Y-%m-%d')
+WHERE Cancellation_Year IS NOT NULL AND Cancellation_Month IS NOT NULL;
+
+SET SQL_SAFE_UPDATES = 1;
+
+-- Preview generated cancellation date to verify correctness
+SELECT Cancellation_Year, Cancellation_Month, Cancellation_Date 
+FROM customer_loyalty_history 
+WHERE Cancellation_Date IS NOT NULL
+LIMIT 10;
+
+-- STAGE 5: DEDUPLICATION IN `customer_flight_activity` (ROW_NUMBER window function)
+-- Create a new, cleaned table with unique records per customer/year/month
+CREATE TABLE customer_flight_activity_new AS
+WITH duplicate AS (
+    SELECT *,
+        ROW_NUMBER() OVER(PARTITION BY Loyalty_Number, Year, Month ORDER BY Distance) AS ranking
+    FROM customer_flight_activity
+)
+SELECT 
+    Loyalty_Number,
+    Year,
+    Month,
+    Total_Flights,
+    Distance,
+    Points_Accumulated,
+    Points_Redeemed,
+    Dollar_Cost_Points_Redeemed
+FROM duplicate
+WHERE ranking = 1; -- Keep only the first unique entry
+
+-- Verify that data loaded correctly into the new table
+SELECT * 
+FROM customer_flight_activity_new;
+
+-- Drop the old table with duplicates and rename the new one
+DROP TABLE customer_flight_activity;
+RENAME TABLE customer_flight_activity_new TO customer_flight_activity;
+
+-- Verify duplicates
+SELECT Loyalty_Number, Year, Month, COUNT(*) AS count
+FROM customer_flight_activity
+GROUP BY Loyalty_Number, Year, Month
+HAVING COUNT(*) > 1;
+
+-- STAGE 6: FINAL VALIDATION (Checking for NULLs and date ranges)
+-- Check for missing key data in the flight activity table
+SELECT COUNT(*) AS invalid_flight_rows
+FROM customer_flight_activity
+WHERE Loyalty_Number IS NULL 
+   OR Year IS NULL 
+   OR Month IS NULL
+   OR Total_Flights IS NULL;
+
+-- Check for missing key data in customer history
+SELECT COUNT(*) AS invalid_customer_rows
+FROM customer_loyalty_history 
+WHERE Loyalty_Number IS NULL 
+   OR Enrollment_Year IS NULL 
+   OR Enrollment_Month IS NULL;
+
+-- Check date ranges in the calendar table
+SELECT MIN(Date) AS min_date, MAX(Date) AS max_date 
+FROM calendar;
+
+-- Check enrollment year range in customer history
+SELECT MIN(Enrollment_Year) AS min_enrollment_year, MAX(Enrollment_Year) AS max_enrollment_year 
+FROM customer_loyalty_history;
